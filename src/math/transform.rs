@@ -24,23 +24,6 @@ impl Pose {
     }
 }
 
-pub fn newell_normal(points: &Vec<&Vec3>) -> Vec3 {
-    let mut n = Vec3::ZERO;
-
-    for (i, p) in points.iter().enumerate() {
-        let j = (i + 1) % points.len();
-        let p_next = points[j];
-
-        n.x += (p.y - p_next.y) * (p.z + p_next.z);
-        n.y += (p.z - p_next.z) * (p.x + p_next.x);
-        n.z += (p.x - p_next.x) * (p.y + p_next.y);
-    }
-
-    n /= n.norm();
-
-    n
-}
-
 #[allow(non_snake_case)]
 pub fn RotX(phi: f32) -> Mat3 {
     let c = f32::cos(phi);

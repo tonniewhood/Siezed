@@ -18,7 +18,7 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 use seized::canvas::{BlendMode, Canvas};
 use seized::fill;
-use seized::geometry::{DrawType, Mesh};
+use seized::geometry::legacy::{DrawType, Mesh};
 use seized::math::Vec2;
 
 mod args;

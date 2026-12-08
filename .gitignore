@@ -45,6 +45,7 @@ __pycache__/
 *.bak
 *.swp
 Scratch/
+scratch/
 
 # Build directories #
 *build/

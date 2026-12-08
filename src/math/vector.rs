@@ -129,6 +129,25 @@ impl Vec3 {
             z: self.x * v.y - self.y * v.x,
         }
     }
+
+    /// Two unit vectors `(u, v)` that, with `self` (assumed unit length), form a right-handed
+    /// orthonormal basis: `u x v = self`. Useful for flattening anything that lies in the plane
+    /// whose normal is `self`.
+    pub fn orthonormal_basis(self) -> (Vec3, Vec3) {
+        // Cross with whichever axis is far from parallel, so the result never degenerates
+        let helper = if self.x.abs() < 0.9 {
+            Vec3::new(1.0, 0.0, 0.0)
+        } else {
+            Vec3::new(0.0, 1.0, 0.0)
+        };
+
+        let u = helper.cross(self);
+        let u = u / u.norm();
+        let v = self.cross(u);
+        let v = v / v.norm();
+
+        (u, v)
+    }
 }
 
 #[cfg(test)]
@@ -181,5 +200,19 @@ mod tests {
     fn index_out_of_range_panics() {
         let mut v = Vec2::new(1.0, 2.0);
         v[2] = 0.0;
+    }
+
+    #[test]
+    fn basis_is_orthonormal_and_right_handed() {
+        for n in [
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(1.0, 2.0, 3.0) / Vec3::new(1.0, 2.0, 3.0).norm(),
+        ] {
+            let (u, v) = n.orthonormal_basis();
+            assert!((u.norm() - 1.0).abs() < 1e-5 && (v.norm() - 1.0).abs() < 1e-5);
+            assert!(u.dot(v).abs() < 1e-5 && u.dot(n).abs() < 1e-5);
+            assert!((u.cross(v) - n).norm() < 1e-5, "u x v should equal n");
+        }
     }
 }

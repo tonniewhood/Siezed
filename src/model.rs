@@ -1,28 +1,40 @@
+use std::collections::HashMap;
+use std::path::Path;
+use std::rc::Rc;
+
+use image::{self, ImageReader};
+
 use crate::camera::Camera;
 use crate::canvas::Canvas;
+use crate::geometry::{Tri2, TriangulationError, triangulate};
 use crate::math::transform::Pose;
-use crate::math::{self, Mat3, Vec2, Vec3};
-use crate::parsers::obj::{self, ObjError};
+use crate::math::{Vec2, Vec3, Vec4};
+use crate::shader::Shader;
+use crate::texture::Texture;
 
 #[derive(thiserror::Error, Debug)]
 pub enum ModelError {
-    #[error("Bad object file")]
-    InvalidObjectFile(ObjError),
+    #[error("Could not load file")]
+    LoadError(#[from] tobj::LoadError),
+    #[error("Could not find file")]
+    IoError(#[from] std::io::Error),
+    #[error("Could not load texture")]
+    ImageError(#[from] image::ImageError),
     #[error("Malformed model, could not triangulate all faces")]
-    TriangulationError,
+    Triangulation(#[from] TriangulationError),
 }
 
 #[derive(Debug, Default)]
 pub struct Vertex {
     pos: Vec3,
-    _texture: Option<Vec2>,
     _normal: Vec3,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Face {
     v: [u32; 3],
-    pub color: u32,
+    uv: Option<[u32; 3]>,
+    default_color: u32,
 }
 
 // Kind of hacky, let it ride
@@ -30,19 +42,24 @@ impl Default for Face {
     fn default() -> Self {
         Self {
             v: [0, 0, 0],
-            color: Face::random_color(),
+            uv: None,
+            default_color: Face::random_color(),
         }
     }
 }
 
 impl Face {
-    pub fn new(v: [u32; 3], color: Option<u32>) -> Self {
-        let color = match color {
-            Some(c) => c,
-            None => Face::random_color(),
-        };
+    pub fn new(v: [u32; 3], uv: Option<[u32; 3]>) -> Self {
+        Self {
+            v: v,
+            uv: uv,
+            default_color: Face::random_color(),
+        }
+    }
 
-        Self { v: v, color: color }
+    pub fn with_color(mut self, color: u32) -> Self {
+        self.default_color = color;
+        self
     }
 
     fn random_color() -> u32 {
@@ -73,38 +90,228 @@ impl Face {
     }
 }
 
-/// Bounding box of a triangle as `(x range, y range)`, each stored as `Vec2 { x: min, y: max }`.
-fn triangle_bounds(t: &[Vec2; 3]) -> (Vec2, Vec2) {
-    let x_min = t[0].x.min(t[1].x.min(t[2].x));
-    let x_max = t[0].x.max(t[1].x.max(t[2].x));
-
-    let y_min = t[0].y.min(t[1].y.min(t[2].y));
-    let y_max = t[0].y.max(t[1].y.max(t[2].y));
-
-    (Vec2::new(x_min, x_max), Vec2::new(y_min, y_max))
+#[derive(Default)]
+pub struct ObjMeshData {
+    pub name: Option<String>,
+    pub geometric_vertices: Vec<Vec4>,
+    pub texture_coords: Vec<Vec3>,
+    pub normals: Vec<Vec3>,
+    pub faces: Vec<Vec<[i32; 3]>>, // In the form of v/vt/vn. -1 indicates not there
+    pub material_id: Option<usize>,
 }
 
-/// Columns are the triangle's vertices in homogeneous form `(x, y, 1)`, so
-/// `M * (w0, w1, w2) = w0*a + w1*b + w2*c` (with the weights summing to 1). Its inverse maps a
-/// point back to those weights: the barycentric coordinates. Depends only on the triangle,
-/// so invert it once per triangle and reuse it for every point tested against it.
-fn construct_homogeneous_matrix(triangle: &[Vec2; 3]) -> Mat3 {
-    Mat3::new(
-        Vec3::new(triangle[0].x, triangle[0].y, 1.0),
-        Vec3::new(triangle[1].x, triangle[1].y, 1.0),
-        Vec3::new(triangle[2].x, triangle[2].y, 1.0),
-    )
+#[derive(Default)]
+pub struct Mesh {
+    name: String,
+    vertices: Vec<Vertex>,
+    tex_coords: Vec<Vec2>,
+    faces: Vec<Face>,
+    shader: Option<Rc<Shader>>,
 }
 
-/// Barycentric weights of `p`, given the inverse of `construct_homogeneous_matrix`.
-/// All weights >= 0 means `p` is inside (or on the edge of) the triangle.
-fn barycentric(inv_homogeneous: &Mat3, p: Vec2) -> Vec3 {
-    *inv_homogeneous * Vec3::new(p.x, p.y, 1.0)
+impl Mesh {
+    pub const DEFAULT_COLOR: u32 = 0x808080;
+
+    pub fn from_obj_data(
+        obj_data: ObjMeshData,
+        shader: Option<Rc<Shader>>,
+    ) -> Result<Self, ModelError> {
+        let mut mesh = Mesh::default();
+
+        if let Some(name) = obj_data.name {
+            mesh.name = name;
+        }
+
+        mesh.vertices.reserve(obj_data.geometric_vertices.len());
+        obj_data.geometric_vertices.iter().for_each(|gv| {
+            let mut v = Vertex::default();
+            v.pos = Vec3::new(gv.x, gv.y, gv.z);
+            mesh.vertices.push(v);
+        });
+
+        mesh.faces.reserve(obj_data.faces.len());
+        for face in obj_data.faces.iter() {
+            if face.len() == 3 {
+                let v = [face[0][0] as u32, face[1][0] as u32, face[2][0] as u32];
+                let vt = [face[0][1], face[1][1], face[2][1]];
+                let vt_opt = if vt.iter().any(|val| *val < 0) {
+                    None
+                } else {
+                    Some([vt[0] as u32, vt[1] as u32, vt[2] as u32])
+                };
+                mesh.faces.push(Face::new(v, vt_opt));
+            } else {
+                let polygon: Vec<Vec3> = face
+                    .iter()
+                    .map(|x| mesh.vertices[x[0] as usize].pos)
+                    .collect();
+                let new_faces = triangulate(&polygon)?;
+                mesh.faces.extend(new_faces.iter().map(|f| {
+                    let corner = |k: usize| face[f[k] as usize];
+                    let v = [
+                        corner(0)[0] as u32,
+                        corner(1)[0] as u32,
+                        corner(2)[0] as u32,
+                    ];
+                    let vt = [corner(0)[1], corner(1)[1], corner(2)[1]];
+                    let vt = vt.iter().all(|&t| t >= 0).then(|| vt.map(|t| t as u32));
+                    Face::new(v, vt)
+                }));
+            }
+        }
+
+        mesh.tex_coords = obj_data
+            .texture_coords
+            .iter()
+            .map(|v| Vec2::new(v.x, v.y))
+            .collect();
+
+        mesh.shader = shader;
+        Ok(mesh)
+    }
+
+    /// Model space -> world space: scale, then rotate, then translate. The single place this
+    /// happens, so culling and drawing always agree on where a vertex is.
+    fn model_to_world(&self, pose: &Pose, p: Vec3, scale_factor: f32) -> Vec3 {
+        pose.pos + pose.dir.rotate(p * scale_factor)
+    }
+
+    fn world_triangle(&self, face: &Face, pose: &Pose, scale_factor: f32) -> [Vec3; 3] {
+        face.get_vertex_positions(&self.vertices)
+            .map(|p| self.model_to_world(pose, p, scale_factor))
+    }
+
+    fn to_screen(&self, world_vec: &Vec3, camera_view: &Camera, screen_height: f32) -> Vec3 {
+        // Transform the vector into camera space
+        let camera_pose = camera_view.pose();
+        let res_vec = camera_pose.dir.rotate(*world_vec - camera_pose.pos);
+        let mut screen_vec = Vec3::new(res_vec.x, res_vec.y, 0.0);
+
+        // Height of the view, in world units, one unit in front of the camera. tan() takes
+        // radians, and the fov is the full vertical angle in degrees.
+        let screen_height_in_world = f32::tan(camera_view.fov().to_radians() / 2.0) * 2.0;
+        // The camera looks down -z, so visible points have negative z; depth is -z
+        let depth = -res_vec.z;
+        let pixels_per_world_unit = screen_height / screen_height_in_world / depth;
+
+        // Scale the point up to the size of the model in the world, and then the size the screen should show in the model
+        // screen_vec * pixels_per_world_unit
+        screen_vec *= pixels_per_world_unit;
+        screen_vec.z = depth;
+        screen_vec
+    }
+
+    fn screen_triangle(
+        &self,
+        world: &[Vec3; 3],
+        camera_view: &Camera,
+        screen_height: f32,
+    ) -> [Vec3; 3] {
+        world.map(|p| self.to_screen(&p, camera_view, screen_height))
+    }
+
+    pub fn render(
+        &self,
+        canvas: &mut Canvas,
+        camera_view: &Camera,
+        model_pose: &Pose,
+        depth_buffer: &mut Vec<f32>,
+        screen_height: f32,
+        scale_factor: f32,
+    ) {
+        let canvas_dimensions = canvas.get_dimensions();
+
+        for face in self.faces.iter() {
+            let world = self.world_triangle(face, model_pose, scale_factor);
+            if Face::backfacing(&world, camera_view.pos()) {
+                continue;
+            }
+
+            // Camera in the camera space
+            let camera_triangle = self.screen_triangle(&world, &camera_view, screen_height);
+
+            // Skip triangles with any vertex behind (or too close to) the camera. `.z` is the
+            // view-space depth from `to_screen`; projecting those vertices divides by ~0 or flips.
+            if camera_triangle.iter().any(|p| p.z < Model::NEAR_DIST) {
+                continue;
+            }
+
+            // Move the origin of the camera, to the center of the buffer
+            let triangle = Tri2(camera_triangle.map(|p| {
+                Vec2::new(
+                    p.x + (canvas_dimensions.0 as f32) / 2.0,
+                    -p.y + (canvas_dimensions.1 as f32) / 2.0,
+                )
+            }));
+
+            // Degenerate (zero-area) triangles have no solver and cover no pixels
+            let Some(barycentric) = triangle.barycentric_solver() else {
+                continue;
+            };
+
+            let (lo, hi) = triangle.bounds();
+
+            // Clamp while still signed: a bound left of / above the canvas is negative, and
+            // casting a negative i32 to usize wraps to a huge number
+            let min_x = (lo.x.floor() as i32).max(0);
+            let max_x = (hi.x.ceil() as i32).min(canvas_dimensions.0 as i32 - 1);
+
+            let min_y = (lo.y.floor() as i32).max(0);
+            let max_y = (hi.y.ceil() as i32).min(canvas_dimensions.1 as i32 - 1);
+
+            // Entirely off-canvas
+            if min_x > max_x || min_y > max_y {
+                continue;
+            }
+            let (min_x, max_x) = (min_x as usize, max_x as usize);
+            let (min_y, max_y) = (min_y as usize, max_y as usize);
+
+            let textured = match (&self.shader, &face.uv) {
+                (Some(shader), Some(uv)) => Some((shader, uv.map(|i| self.tex_coords[i as usize]))),
+                _ => None,
+            };
+
+            let inv_depths = Vec3::new(
+                1.0 / camera_triangle[0].z,
+                1.0 / camera_triangle[1].z,
+                1.0 / camera_triangle[2].z,
+            );
+
+            for y in min_y..=max_y {
+                for x in min_x..=max_x {
+                    // Sample at the pixel's center
+                    let pixel = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                    let weights = barycentric.weights(pixel);
+
+                    if !weights.any(|w| w < 0.0) {
+                        let depth = 1.0 / inv_depths.dot(weights);
+                        let idx = x + y * canvas_dimensions.0;
+                        if depth < depth_buffer[idx] {
+                            let color = match textured {
+                                Some((shader, tc)) => {
+                                    let mut tex_coord = Vec2::ZERO;
+                                    for i in 0..3 {
+                                        tex_coord += tc[i] * (inv_depths[i] * weights[i]);
+                                    }
+                                    tex_coord *= depth;
+
+                                    shader.pixel_color(tex_coord)
+                                }
+                                _ => face.default_color,
+                            };
+                            canvas.set_pixel_value(x, y, color);
+                            depth_buffer[idx] = depth;
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub struct Model {
-    vertices: Vec<Vertex>,
-    faces: Vec<Face>,
+    meshes: Vec<Mesh>,
+    shaders: Vec<Rc<Shader>>,
     pose: Pose,
     scale_factor: f32,
     screen_height: f32,
@@ -113,8 +320,8 @@ pub struct Model {
 impl Default for Model {
     fn default() -> Self {
         Self {
-            vertices: Vec::default(),
-            faces: Vec::default(),
+            meshes: Vec::new(),
+            shaders: Vec::new(),
             pose: Pose::default(),
             scale_factor: 1.0,
             screen_height: 1.0,
@@ -125,51 +332,93 @@ impl Default for Model {
 impl Model {
     const NEAR_DIST: f32 = 0.1;
 
-    pub fn load_model(&mut self, model_filename: &str) -> Result<(), ModelError> {
-        let obj_contents = match obj::parse_obj(model_filename) {
-            Ok(contents) => contents,
-            Err(e) => return Err(ModelError::InvalidObjectFile(e)),
-        };
+    pub fn convert_tobj(models: &[tobj::Model]) -> Vec<ObjMeshData> {
+        let mut out: Vec<ObjMeshData> = Vec::new();
+        for model in models {
+            let mut obj_data = ObjMeshData::default();
+            let m = &model.mesh;
 
-        // Ignore texture for now
-        self.vertices.reserve(obj_contents.geometric_vertices.len());
-        obj_contents.geometric_vertices.iter().for_each(|gv| {
-            let mut v = Vertex::default();
-            v.pos = Vec3::new(gv.x, gv.y, gv.z);
-            self.vertices.push(v);
-        });
+            obj_data.material_id = model.mesh.material_id;
+            obj_data.geometric_vertices = m
+                .positions
+                .chunks_exact(3)
+                .map(|p| Vec4::new(p[0], p[1], p[2], 1.0))
+                .collect();
+            obj_data.texture_coords = m
+                .texcoords
+                .chunks_exact(2)
+                .map(|t| Vec3::new(t[0], t[1], 0.0))
+                .collect();
+            obj_data.normals = m
+                .normals
+                .chunks_exact(3)
+                .map(|n| Vec3::new(n[0], n[1], n[2]))
+                .collect();
 
-        self.faces.reserve(obj_contents.faces.len());
-        for face in obj_contents.faces.iter() {
-            if face.len() == 3 {
-                let v0 = face[0][0] as u32;
-                let v1 = face[1][0] as u32;
-                let v2 = face[2][0] as u32;
-                self.faces.push(Face::new([v0, v1, v2], None));
+            // Empty face_arities means "all triangles"
+            let arities: Box<dyn Iterator<Item = usize>> = if m.face_arities.is_empty() {
+                Box::new(std::iter::repeat(3).take(m.indices.len() / 3))
             } else {
-                let new_faces = self.triangulate_polygon(
-                    face.iter()
-                        .map(|x| &self.vertices[x[0] as usize].pos)
-                        .collect(),
-                )?;
-                let mut mapped_faces = new_faces
-                    .iter()
-                    .map(|f| {
-                        Face::new(
-                            [
-                                face[f[0] as usize][0] as u32,
-                                face[f[1] as usize][0] as u32,
-                                face[f[2] as usize][0] as u32,
-                            ],
-                            None,
-                        )
+                Box::new(m.face_arities.iter().map(|&a| a as usize))
+            };
+
+            let mut start = 0;
+            for arity in arities {
+                let face = (start..start + arity)
+                    .map(|i| {
+                        let v = m.indices[i] as i32;
+                        let vt = m.texcoord_indices.get(i).map_or(-1, |&t| t as i32);
+                        let vn = m.normal_indices.get(i).map_or(-1, |&n| n as i32);
+                        [v, vt, vn]
                     })
                     .collect();
-                self.faces.append(&mut mapped_faces);
+                obj_data.faces.push(face);
+                start += arity;
             }
+            out.push(obj_data);
+        }
+        out
+    }
+
+    pub fn from_obj(obj_filename: &Path) -> Result<Model, ModelError> {
+        let options = tobj::LoadOptions::default();
+
+        let (models, materials) = tobj::load_obj(obj_filename, &options)?;
+        let materials = materials?;
+
+        let mut model = Self::default();
+
+        let mut loaded: HashMap<String, Rc<Texture>> = HashMap::new();
+        let dir = obj_filename.parent().unwrap_or(Path::new(""));
+        for m in &materials {
+            let texture = match &m.diffuse_texture {
+                None => None,
+                Some(file) => Some(match loaded.get(file) {
+                    Some(t) => t.clone(),
+                    None => {
+                        let img = ImageReader::open(dir.join(file))?.decode()?;
+                        let t = Rc::new(Texture::new(img.to_rgb8()));
+                        loaded.insert(file.clone(), Rc::clone(&t));
+                        t
+                    }
+                }),
+            };
+
+            model.shaders.push(Rc::new(Shader::new(
+                texture,
+                m.diffuse.map_or(0xFFFFFF, Texture::kd_to_u32),
+            )));
         }
 
-        Ok(())
+        model.meshes = Model::convert_tobj(&models)
+            .into_iter()
+            .map(|data| {
+                let shader = data.material_id.map(|i| Rc::clone(&model.shaders[i]));
+                Mesh::from_obj_data(data, shader)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(model)
     }
 
     pub fn set_scale_factor(&mut self, sf: f32) {
@@ -192,323 +441,22 @@ impl Model {
         self.pose.pos += v;
     }
 
-    /// Model space -> world space: scale, then rotate, then translate. The single place this
-    /// happens, so culling and drawing always agree on where a vertex is.
-    fn model_to_world(&self, p: Vec3) -> Vec3 {
-        self.pose.pos + self.pose.dir.rotate(p * self.scale_factor)
-    }
-
-    fn world_triangle(&self, face: &Face) -> [Vec3; 3] {
-        face.get_vertex_positions(&self.vertices)
-            .map(|p| self.model_to_world(p))
-    }
-
-    fn to_screen(&self, world_vec: &Vec3, camera_view: &Camera) -> Vec2 {
-        // Transform the vector into camera space
-        let camera_pose = camera_view.pose();
-        let res_vec = camera_pose.dir.rotate(*world_vec - camera_pose.pos);
-        let screen_vec = Vec2::new(res_vec.x, res_vec.y);
-
-        // Height of the view, in world units, one unit in front of the camera. tan() takes
-        // radians, and the fov is the full vertical angle in degrees.
-        let screen_height_in_world = f32::tan(camera_view.fov().to_radians() / 2.0) * 2.0;
-        // The camera looks down -z, so visible points have negative z; depth is -z
-        let depth = -res_vec.z;
-        let pixels_per_world_unit = self.screen_height / screen_height_in_world / depth;
-
-        // Scale the point up to the size of the model in the world, and then the size the screen should show in the model
-        // screen_vec * pixels_per_world_unit
-        screen_vec * pixels_per_world_unit
-    }
-
-    fn screen_triangle(&self, world: &[Vec3; 3], camera_view: &Camera) -> [Vec2; 3] {
-        world.map(|p| self.to_screen(&p, camera_view))
-    }
-
-    pub fn render(&self, canvas: &mut Canvas, camera_view: &Camera) {
-        let canvas_dimensions = canvas.get_dimensions();
-
-        for face in self.faces.iter() {
-            let world = self.world_triangle(face);
-            if Face::backfacing(&world, camera_view.pos()) {
-                continue;
-            }
-
-            // Camera in the camera space
-            let camera_triangle = self.screen_triangle(&world, &camera_view);
-
-            // Move the origin of the camera, to the center of the buffer
-            let triangle_vec: Vec<Vec2> = camera_triangle
-                .iter()
-                .map(|p| {
-                    Vec2::new(
-                        p.x + (canvas_dimensions.0 as f32) / 2.0,
-                        -p.y + (canvas_dimensions.1 as f32) / 2.0,
-                    )
-                })
-                .collect();
-            let triangle = [triangle_vec[0], triangle_vec[1], triangle_vec[2]];
-
-            // If any point has a z distance < NEAR_DIST, skip it. (will be y in a Vec2 due to naming)
-            let xz_plane_camera_vec = Vec2::new(camera_view.pos().x, camera_view.pos().z);
-            if triangle
-                .iter()
-                .any(|p| (*p - xz_plane_camera_vec).y < Model::NEAR_DIST)
-            {
-                continue;
-            }
-
-            // Degenerate (zero-area) triangles have no inverse and cover no pixels
-            let Ok(inv) = construct_homogeneous_matrix(&triangle).inv() else {
-                continue;
-            };
-
-            let bounds = triangle_bounds(&triangle);
-
-            // Clamp while still signed: a bound left of / above the canvas is negative, and
-            // casting a negative i32 to usize wraps to a huge number
-            let min_x = (bounds.0.x.floor() as i32).max(0);
-            let max_x = (bounds.0.y.ceil() as i32).min(canvas_dimensions.0 as i32 - 1);
-
-            let min_y = (bounds.1.x.floor() as i32).max(0);
-            let max_y = (bounds.1.y.ceil() as i32).min(canvas_dimensions.1 as i32 - 1);
-
-            // Entirely off-canvas
-            if min_x > max_x || min_y > max_y {
-                continue;
-            }
-            let (min_x, max_x) = (min_x as usize, max_x as usize);
-            let (min_y, max_y) = (min_y as usize, max_y as usize);
-
-            for y in min_y..=max_y {
-                for x in min_x..=max_x {
-                    // Sample at the pixel's center
-                    let pixel = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
-
-                    if barycentric(&inv, pixel).any(|w| w < 0.0) {
-                        continue;
-                    }
-
-                    canvas.set_pixel_value(x, y, face.color);
-                }
-            }
-        }
-    }
-
-    fn helper_vec(&self, x_val: f32) -> Vec3 {
-        if x_val.abs() < 0.9 {
-            Vec3 {
-                x: 1.0,
-                y: 0.0,
-                z: 0.0,
-            }
-        } else {
-            Vec3 {
-                x: 0.0,
-                y: 1.0,
-                z: 0.0,
-            }
-        }
-    }
-
-    fn uv_transform(&self, n: Vec3) -> Mat3 {
-        let helper = self.helper_vec(n[0]);
-        let u = helper.cross(n);
-        let u = u / u.norm();
-        let v = n.cross(u);
-        let v = v / v.norm();
-
-        Mat3 {
-            x_axis: u,
-            y_axis: v,
-            z_axis: n,
-        }
-        .T()
-    }
-
-    fn get_neighbors(&self, idx: usize, valid_vertices: &Vec<usize>) -> (usize, usize) {
-        let prev = if idx == 0 {
-            *valid_vertices.last().unwrap()
-        } else {
-            valid_vertices[idx - 1]
-        };
-        let next = if idx == (valid_vertices.len() - 1) {
-            valid_vertices[0]
-        } else {
-            valid_vertices[idx + 1]
-        };
-
-        (prev, next)
-    }
-
-    /// Triangulates a simple polygon with counter-clockwise winding. Returned triangles index
-    /// into `polygon` and keep its winding.
-    fn ear_clipping_algorithm(&self, polygon: &Vec<Vec2>) -> Result<Vec<[u32; 3]>, ModelError> {
-        let mut valid_idxs: Vec<usize> = (0..polygon.len()).collect();
-        let mut triangles: Vec<[u32; 3]> = Vec::with_capacity(polygon.len() - 2);
-
-        let mut idx: usize = 0;
-        let mut vertices_since_last_triangle = 0;
-        while valid_idxs.len() > 3 {
-            // Went all the way around without finding an ear
-            if vertices_since_last_triangle >= valid_idxs.len() {
-                return Err(ModelError::TriangulationError);
-            }
-
-            // Find the neighbors of the current index
-            let (prev, next) = self.get_neighbors(idx, &valid_idxs);
-            let current = valid_idxs[idx];
-            let triangle = [polygon[prev], polygon[current], polygon[next]];
-
-            if self.is_ear(&triangle, [prev, current, next], &valid_idxs, polygon) {
-                triangles.push([prev as u32, current as u32, next as u32]);
-                valid_idxs.remove(idx);
-                // `idx` now points at what was `next`; wrap if we removed the last element
-                if idx >= valid_idxs.len() {
-                    idx = 0;
-                }
-                vertices_since_last_triangle = 0;
-            } else {
-                idx = (idx + 1) % valid_idxs.len();
-                vertices_since_last_triangle += 1;
-            }
-        }
-
-        triangles.push([
-            valid_idxs[0] as u32,
-            valid_idxs[1] as u32,
-            valid_idxs[2] as u32,
-        ]);
-
-        Ok(triangles)
-    }
-
-    /// `triangle` is `[prev, current, next]`; it's an ear if the corner at `current` is convex
-    /// and no other remaining vertex lies inside it.
-    fn is_ear(
+    pub fn render(
         &self,
-        triangle: &[Vec2; 3],
-        corner: [usize; 3],
-        valid_idxs: &[usize],
-        polygon: &[Vec2],
-    ) -> bool {
-        // Convex (left turn) for counter-clockwise winding; also rejects collinear corners
-        let a = triangle[1] - triangle[0];
-        let b = triangle[2] - triangle[1];
-        if a.cross(b) <= 0.0 {
-            return false;
-        }
-
-        let Ok(inv) = construct_homogeneous_matrix(triangle).inv() else {
-            return false;
-        };
-
-        valid_idxs
-            .iter()
-            .filter(|i| !corner.contains(i))
-            .all(|&i| barycentric(&inv, polygon[i]).any(|w| w < 0.0))
-    }
-
-    fn triangulate_polygon(&self, polygon: Vec<&Vec3>) -> Result<Vec<[u32; 3]>, ModelError> {
-        let n = math::transform::newell_normal(&polygon);
-        let m_rot = self.uv_transform(n);
-
-        let poly_t: Vec<Vec2> = polygon
-            .iter()
-            .map(|p| {
-                let projection = **p - (p.dot(n) * n);
-                let transformed = m_rot * projection;
-
-                Vec2 {
-                    x: transformed.x,
-                    y: transformed.y,
-                }
-            })
-            .collect();
-
-        Ok(self.ear_clipping_algorithm(&poly_t)?)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Model;
-    use crate::canvas::{BlendMode, Canvas};
-    use crate::math::{Vec2, Vec3};
-
-    fn signed_area(t: [Vec2; 3]) -> f32 {
-        (t[1] - t[0]).cross(t[2] - t[0]) / 2.0
-    }
-
-    #[test]
-    fn ear_clipping_concave_polygon() {
-        // Counter-clockwise "arrow" with a reflex (concave) vertex at index 3
-        let polygon = vec![
-            Vec2::new(0.0, 0.0),
-            Vec2::new(4.0, 0.0),
-            Vec2::new(4.0, 4.0),
-            Vec2::new(2.0, 1.0),
-            Vec2::new(0.0, 4.0),
-        ];
-        let tris = Model::default().ear_clipping_algorithm(&polygon).unwrap();
-        assert_eq!(tris.len(), polygon.len() - 2);
-
-        // Every triangle keeps the polygon's CCW winding, and together they cover its area
-        let mut total = 0.0;
-        for t in &tris {
-            let area = signed_area(t.map(|i| polygon[i as usize]));
-            assert!(area > 0.0, "triangle {t:?} is clockwise or degenerate");
-            total += area;
-        }
-        // Shoelace area of the polygon: 16 - triangle cut out (4 * 3 / 2) = 10
-        assert!((total - 10.0).abs() < 1e-5, "covered area {total}");
-    }
-
-    #[test]
-    fn box_quads_become_twelve_triangles() {
-        let mut model = Model::default();
-        model.load_model("assets/models/box/box.obj").unwrap();
-        assert_eq!(model.faces.len(), 12);
-    }
-
-    // #[test]
-    // fn render_draws_scaled_model_at_its_position() {
-    //     let mut model = Model::default();
-    //     model.load_model("assets/models/box/box.obj").unwrap();
-    //     model.set_scale_factor(40.0);
-    //     model.set_position(Vec3::new(50.0, 50.0, 0.0));
-
-    //     let mut canvas = Canvas::new(0, 0, 100, 100, BlendMode::Opaque);
-    //     model.render(&mut canvas);
-
-    //     // The box spans +/-0.5 * 40 = +/-20 px around (50, 50)
-    //     assert_ne!(canvas.get_pixel_value(50, 50), 0, "center not drawn");
-    //     assert_ne!(canvas.get_pixel_value(32, 68), 0, "near corner not drawn");
-    //     assert_eq!(canvas.get_pixel_value(5, 5), 0, "drew outside the box");
-    //     assert_eq!(canvas.get_pixel_value(95, 50), 0, "drew outside the box");
-    // }
-
-    fn visible_triangles(camera_pos: Vec3) -> usize {
-        let mut model = Model::default();
-        model.load_model("assets/models/box/box.obj").unwrap();
-        model.set_scale_factor(25.0);
-
-        model
-            .faces
-            .iter()
-            .filter(|f| !super::Face::backfacing(&model.world_triangle(f), &camera_pos))
-            .count()
-    }
-
-    #[test]
-    fn backfacing_uses_world_space_positions() {
-        // Camera slightly right of center, in front of the +z face: only that face (2 tris).
-        // In unscaled model space x = 0.9 is past the +x face at 0.5, which used to make
-        // the right side wrongly count as front-facing.
-        assert_eq!(visible_triangles(Vec3::new(0.9, 0.0, 40.0)), 2);
-        // Off a corner, three faces are visible
-        assert_eq!(visible_triangles(Vec3::new(30.0, 30.0, 30.0)), 6);
-        // Past the right side of the scaled cube, the right face becomes visible too
-        assert_eq!(visible_triangles(Vec3::new(20.0, 0.0, 40.0)), 4);
+        canvas: &mut Canvas,
+        camera_view: &Camera,
+        depth_buffer: &mut Vec<f32>,
+        screen_height: f32,
+    ) {
+        self.meshes.iter().for_each(|m| {
+            m.render(
+                canvas,
+                camera_view,
+                &self.pose,
+                depth_buffer,
+                screen_height,
+                self.scale_factor,
+            )
+        });
     }
 }

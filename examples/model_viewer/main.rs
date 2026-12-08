@@ -4,9 +4,6 @@ use std::time;
 
 use clap::Parser;
 
-use seized::camera::Camera;
-use seized::math::transform::Pose;
-use seized::math::{Quat, Vec3};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::error::EventLoopError;
@@ -15,9 +12,13 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowAttributes, WindowId};
 
+use seized::camera::Camera;
 use seized::canvas::{BlendMode, Canvas};
 use seized::fill;
-use seized::model::{Model, ModelError};
+use seized::math::transform::Pose;
+use seized::math::{Quat, Vec3};
+use seized::model::ModelError;
+use seized::renderer::Renderer;
 
 mod args;
 
@@ -39,8 +40,7 @@ struct SimpleApp {
     fill_ctx: Option<fill::FillContext>,
     width: NonZeroU32,
     height: NonZeroU32,
-    canvas: Canvas,
-    model: Model,
+    renderer: Renderer,
     camera: Camera,
     last_tick: time::Instant,
     camera_state: CameraState,
@@ -54,9 +54,8 @@ impl SimpleApp {
             fill_ctx: None,
             width: NonZeroU32::new(800).unwrap(),
             height: NonZeroU32::new(600).unwrap(),
-            canvas: Canvas::new(0, 0, 800, 600, BlendMode::Opaque),
-            model: Model::default(),
-            camera: Camera::new(Pose::with_position(Vec3::new(0.0, 0.0, 10.0)), 60.0),
+            renderer: Renderer::new(Canvas::new(0, 0, 800, 600, BlendMode::Opaque)),
+            camera: Camera::new(Pose::with_position(Vec3::new(0.0, 0.0, 50.0)), 60.0),
             last_tick: time::Instant::now(),
             camera_state: CameraState::default(),
             dirty: true,
@@ -66,6 +65,7 @@ impl SimpleApp {
     pub fn with_size(mut self, width: u32, height: u32) -> Result<Self, TryFromIntError> {
         self.width = NonZeroU32::try_from(width)?;
         self.height = NonZeroU32::try_from(height)?;
+        self.renderer.update_canvas(width, height);
 
         Ok(self)
     }
@@ -75,15 +75,8 @@ impl SimpleApp {
         model_filename: &str,
         scale_factor: f32,
     ) -> Result<(), ModelError> {
-        if let Err(err) = self.model.load_model(model_filename) {
+        if let Err(err) = self.renderer.add_model(model_filename, scale_factor) {
             return Err(err);
-        }
-
-        self.model.set_scale_factor(scale_factor);
-
-        if let Some(window) = &self.window {
-            let win_size = window.inner_size();
-            self.model.set_screen_height(win_size.height as f32);
         }
 
         Ok(())
@@ -143,24 +136,16 @@ impl ApplicationHandler for SimpleApp {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
-                self.canvas
-                    .resize(size.width as usize, size.height as usize);
-                self.model.set_screen_height(size.height as f32);
+                self.renderer.update_canvas(size.width, size.height);
                 self.dirty = true;
                 self.window.as_ref().unwrap().request_redraw();
             }
             WindowEvent::RedrawRequested => {
                 if self.dirty {
-                    self.canvas.buffer_mut().fill(0x0);
-                    self.model.render(&mut self.canvas, &self.camera);
+                    self.renderer.render(&self.camera);
                     self.dirty = false;
                 }
-                if let Err(err) = self
-                    .fill_ctx
-                    .as_mut()
-                    .unwrap()
-                    .present(id, 0x0, &[&self.canvas])
-                {
+                if let Err(err) = self.renderer.present(id, 0x0, &mut self.fill_ctx) {
                     eprintln!("Failed to draw frame: {}", err);
                 }
             }
