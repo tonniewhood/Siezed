@@ -133,7 +133,7 @@ impl Mesh {
             .into_iter()
             .zip(transforms)
         {
-            p.foreach_mut(|idx, x| {
+            p.for_each_mut(|idx, x| {
                 let mut new_x = *x + t[idx] * step;
                 if new_x < (self.visible_bounds[idx].x) || (self.visible_bounds[idx].y) < new_x {
                     new_x = *x - t[idx] * step;

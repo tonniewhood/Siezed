@@ -441,6 +441,15 @@ impl Mat4 {
             },
         }
     }
+
+    pub fn affine(m: Mat3, t: Vec3) -> Self {
+        Self::new(
+            m.x_axis.extend(0.0),
+            m.y_axis.extend(0.0),
+            m.z_axis.extend(0.0),
+            t.extend(1.0),
+        )
+    }
 }
 
 #[cfg(test)]

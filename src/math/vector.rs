@@ -17,6 +17,12 @@ macro_rules! vector {
                 Self { $($field),+ }
             }
 
+            pub fn from_array(arr: &[f32]) -> Self {
+                let mut v = Self::ZERO;
+                v.for_each_mut(|i, c| if i < arr.len() { *c = arr[i] });
+                v
+            }
+
             pub fn dot(self, v: Self) -> f32 {
                 0.0 $(+ self.$field * v.$field)+
             }
@@ -33,13 +39,13 @@ macro_rules! vector {
                 true $(&& f(self.$field))+
             }
 
-            pub fn foreach(&self, f: impl Fn(usize, &f32)) {
+            pub fn for_each(&self, f: impl Fn(usize, &f32)) {
                 for (i, c) in [$(&self.$field),+].into_iter().enumerate() {
                     f(i, c);
                 }
             }
 
-            pub fn foreach_mut(&mut self, mut f: impl FnMut(usize, &mut f32)) {
+            pub fn for_each_mut(&mut self, mut f: impl FnMut(usize, &mut f32)) {
                 for (i, c) in [$(&mut self.$field),+].into_iter().enumerate() {
                     f(i, c);
                 }
@@ -147,6 +153,20 @@ impl Vec3 {
         let v = v / v.norm();
 
         (u, v)
+    }
+
+    pub fn truncate(&self) -> Vec2 {
+        Vec2::new(self.x, self.y)
+    }
+
+    pub fn extend(self, w: f32) -> Vec4 {
+        Vec4::new(self.x, self.y, self.z, w)
+    }
+}
+
+impl Vec4 {
+    pub fn xyz(self) -> Vec3 {
+        Vec3::new(self.x, self.y, self.z)
     }
 }
 

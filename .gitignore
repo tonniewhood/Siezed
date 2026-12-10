@@ -49,3 +49,7 @@ scratch/
 
 # Build directories #
 *build/
+
+# Claude specific #
+*.claude
+.claude/*

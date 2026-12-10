@@ -1,6 +1,6 @@
 use crate::math::{Mat3, Quat, Vec3};
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Pose {
     pub pos: Vec3,
     pub dir: Quat,

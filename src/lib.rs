@@ -1,13 +1,10 @@
-pub mod camera;
+pub mod body;
 pub mod canvas;
 pub mod color;
 pub mod fill;
 pub mod geometry;
 pub mod image;
 pub mod math;
-pub mod model;
 pub mod parsers;
-pub mod renderer;
-pub mod shader;
-pub mod texture;
+pub mod render;
 pub mod widgets;

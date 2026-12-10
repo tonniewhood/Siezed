@@ -4,6 +4,7 @@ use std::time;
 
 use clap::Parser;
 
+use seized::body::Body;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::error::EventLoopError;
@@ -12,13 +13,11 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowAttributes, WindowId};
 
-use seized::camera::Camera;
 use seized::canvas::{BlendMode, Canvas};
 use seized::fill;
 use seized::math::transform::Pose;
 use seized::math::{Quat, Vec3};
-use seized::model::ModelError;
-use seized::renderer::Renderer;
+use seized::render::{Camera, ModelError, Renderer};
 
 mod args;
 
@@ -41,6 +40,7 @@ struct SimpleApp {
     width: NonZeroU32,
     height: NonZeroU32,
     renderer: Renderer,
+    body: Body,
     camera: Camera,
     last_tick: time::Instant,
     camera_state: CameraState,
@@ -55,6 +55,7 @@ impl SimpleApp {
             width: NonZeroU32::new(800).unwrap(),
             height: NonZeroU32::new(600).unwrap(),
             renderer: Renderer::new(Canvas::new(0, 0, 800, 600, BlendMode::Opaque)),
+            body: Body::default(),
             camera: Camera::new(Pose::with_position(Vec3::new(0.0, 0.0, 50.0)), 60.0),
             last_tick: time::Instant::now(),
             camera_state: CameraState::default(),
@@ -75,9 +76,11 @@ impl SimpleApp {
         model_filename: &str,
         scale_factor: f32,
     ) -> Result<(), ModelError> {
-        if let Err(err) = self.renderer.add_model(model_filename, scale_factor) {
+        if let Err(err) = self.renderer.add_model(model_filename) {
             return Err(err);
         }
+
+        self.body.set_scale(scale_factor);
 
         Ok(())
     }
@@ -142,10 +145,15 @@ impl ApplicationHandler for SimpleApp {
             }
             WindowEvent::RedrawRequested => {
                 if self.dirty {
-                    self.renderer.render(&self.camera);
+                    self.renderer
+                        .render(&self.camera, vec![self.body.draw_cmd()]);
                     self.dirty = false;
                 }
-                if let Err(err) = self.renderer.present(id, 0x0, &mut self.fill_ctx) {
+                if let Err(err) = self.fill_ctx.as_mut().unwrap().present(
+                    id,
+                    self.renderer.bg_color(),
+                    &[self.renderer.canvas()],
+                ) {
                     eprintln!("Failed to draw frame: {}", err);
                 }
             }

@@ -59,12 +59,20 @@ mod tests {
     }
 
     fn tri() -> Tri2 {
-        Tri2([Vec2::new(0.0, 0.0), Vec2::new(4.0, 0.0), Vec2::new(0.0, 4.0)])
+        Tri2([
+            Vec2::new(0.0, 0.0),
+            Vec2::new(4.0, 0.0),
+            Vec2::new(0.0, 4.0),
+        ])
     }
 
     #[test]
     fn bounds_are_min_and_max_corners() {
-        let t = Tri2([Vec2::new(3.0, -1.0), Vec2::new(-2.0, 5.0), Vec2::new(1.0, 2.0)]);
+        let t = Tri2([
+            Vec2::new(3.0, -1.0),
+            Vec2::new(-2.0, 5.0),
+            Vec2::new(1.0, 2.0),
+        ]);
         let (min, max) = t.bounds();
         assert_eq!((min.x, min.y), (-2.0, -1.0));
         assert_eq!((max.x, max.y), (3.0, 5.0));
@@ -90,7 +98,11 @@ mod tests {
 
     #[test]
     fn degenerate_triangle_has_no_solver() {
-        let flat = Tri2([Vec2::new(0.0, 0.0), Vec2::new(1.0, 1.0), Vec2::new(2.0, 2.0)]);
+        let flat = Tri2([
+            Vec2::new(0.0, 0.0),
+            Vec2::new(1.0, 1.0),
+            Vec2::new(2.0, 2.0),
+        ]);
         assert!(flat.barycentric_solver().is_none());
     }
 }
