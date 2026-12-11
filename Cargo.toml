@@ -8,6 +8,8 @@ anyhow = { version = "1.0.102" }
 image = { version = "0.25.10" }
 rand = { version = "0.10.3" }
 rusttype = { version = "0.9.3" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1.0.157" }
 softbuffer = { version = "0.4.8" }
 thiserror = { version = "2.0.18" }
 tobj = { version = "4.0.5" }
@@ -15,6 +17,7 @@ winit = { version = "0.30.13" }
 
 [dev-dependencies]
 clap = { version = "4.6.1", features = ["derive"] }
+
 
 [profile.dev.package."*"]
 debug = "line-tables-only" # deps: file/line info only, no variables or types

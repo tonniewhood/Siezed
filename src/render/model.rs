@@ -1,6 +1,7 @@
 use crate::canvas::Canvas;
 use crate::math::Mat4;
 use crate::render::renderer::Transform;
+use crate::render::shader::FrameUniforms;
 
 use super::camera::Camera;
 use super::material::Material;
@@ -26,6 +27,7 @@ impl Model {
         camera_view: &Camera,
         depth_buffer: &mut Vec<f32>,
         transform: &Transform,
+        frame: &FrameUniforms,
     ) {
         let model = Mat4::affine(
             transform.pose.dir.to_mat3() * transform.scale,
@@ -36,9 +38,18 @@ impl Model {
         let view = Mat4::affine(view_rot, -(view_rot * *camera_view.pos()));
 
         let mv_mat = view * model;
+        let normal_mat = view_rot * transform.pose.dir.to_mat3();
         for mesh in &self.meshes {
             let material = mesh.material.map(|i| &self.materials[i]);
-            mesh.render(canvas, camera_view.fov(), depth_buffer, &mv_mat, material);
+            mesh.render(
+                canvas,
+                camera_view.fov(),
+                depth_buffer,
+                &mv_mat,
+                &normal_mat,
+                material,
+                frame,
+            );
         }
     }
 }

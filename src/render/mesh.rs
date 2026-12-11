@@ -1,22 +1,19 @@
+use std::ops::{AddAssign, Mul};
 use std::range::RangeInclusive;
 
 use crate::canvas::Canvas;
 use crate::geometry::{Barycentric, Tri2};
-use crate::math::{Mat4, Vec2, Vec3};
+use crate::math::{Mat3, Mat4, Vec2, Vec3};
+use crate::render::shader::FrameUniforms;
 
 use super::material::Material;
 use super::shader::Fragment;
 
-#[derive(Debug, Default)]
-pub struct Vertex {
-    pub(super) pos: Vec3,
-    pub(super) _normal: Vec3,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct Face {
-    v: [u32; 3],
-    uv: Option<[u32; 3]>,
+    v: [usize; 3],
+    uv: Option<[usize; 3]>,
+    n: Option<[usize; 3]>,
     default_color: u32,
 }
 
@@ -25,16 +22,18 @@ impl Default for Face {
         Self {
             v: [0, 0, 0],
             uv: None,
+            n: None,
             default_color: Face::random_color(),
         }
     }
 }
 
 impl Face {
-    pub fn new(v: [u32; 3], uv: Option<[u32; 3]>) -> Self {
+    pub fn new(v: [usize; 3], uv: Option<[usize; 3]>, n: Option<[usize; 3]>) -> Self {
         Self {
             v: v,
             uv: uv,
+            n: n,
             default_color: Face::random_color(),
         }
     }
@@ -51,10 +50,10 @@ impl Face {
         (r << 16) | (g << 8) | b
     }
 
-    pub fn get_vertex_positions(&self, points: &Vec<Vertex>) -> [Vec3; 3] {
-        let p0 = points[self.v[0] as usize].pos.clone();
-        let p1 = points[self.v[1] as usize].pos.clone();
-        let p2 = points[self.v[2] as usize].pos.clone();
+    pub fn get_vertex_positions(&self, points: &Vec<Vec3>) -> [Vec3; 3] {
+        let p0 = points[self.v[0]].clone();
+        let p1 = points[self.v[1]].clone();
+        let p2 = points[self.v[2]].clone();
 
         [p0, p1, p2]
     }
@@ -73,7 +72,19 @@ impl Face {
 #[derive(Clone, Copy, Debug)]
 struct ViewVertex {
     pos: Vec3,
-    uv: Vec2,
+    uv: Option<Vec2>,
+    n: Option<Vec3>,
+}
+
+impl ViewVertex {
+    /// The point `t` of the way from `self` to `other`, with every attribute blended.
+    fn lerp(&self, other: &ViewVertex, t: f32) -> ViewVertex {
+        ViewVertex {
+            pos: self.pos + (other.pos - self.pos) * t,
+            uv: self.uv.zip(other.uv).map(|(a, b)| a + (b - a) * t),
+            n: self.n.zip(other.n).map(|(a, b)| a + (b - a) * t),
+        }
+    }
 }
 
 /// A triangle ready to rasterize: everything `rasterize` needs, and nothing it doesn't.
@@ -81,7 +92,9 @@ struct ScreenTri {
     barycentric: Barycentric,
     /// 1 / depth at each corner. Interpolated linearly in screen space, then inverted.
     inv_depths: Vec3,
-    uvs: [Vec2; 3],
+    pos: [Vec3; 3],
+    uvs: Option<[Vec2; 3]>,
+    normals: Option<[Vec3; 3]>,
     x_range: RangeInclusive<usize>,
     y_range: RangeInclusive<usize>,
 }
@@ -89,10 +102,10 @@ struct ScreenTri {
 #[derive(Default)]
 pub struct Mesh {
     pub(super) name: String,
-    pub(super) vertices: Vec<Vertex>,
+    pub(super) vertices: Vec<Vec3>,
+    pub(super) normals: Vec<Vec3>,
     pub(super) tex_coords: Vec<Vec2>,
     pub(super) faces: Vec<Face>,
-    /// Index into the owning `Model`'s materials.
     pub(super) material: Option<usize>,
 }
 
@@ -122,29 +135,96 @@ impl Mesh {
     fn transform_vertices(&self, mv: &Mat4) -> Vec<Vec3> {
         self.vertices
             .iter()
-            .map(|v| (*mv * v.pos.extend(1.0)).xyz())
+            .map(|v| (*mv * v.extend(1.0)).xyz())
             .collect()
     }
 
+    fn transform_normals(&self, rot_mat: &Mat3) -> Vec<Vec3> {
+        self.normals.iter().map(|n| *rot_mat * *n).collect()
+    }
+
     /// Primitive assembly: gather one face's three corners and their attributes.
-    fn assemble(&self, face: &Face, view_positions: &[Vec3]) -> [ViewVertex; 3] {
+    fn assemble(
+        &self,
+        face: &Face,
+        view_positions: &[Vec3],
+        view_normals: &[Vec3],
+    ) -> [ViewVertex; 3] {
         std::array::from_fn(|i| ViewVertex {
-            pos: view_positions[face.v[i] as usize],
-            uv: face
-                .uv
-                .map_or(Vec2::ZERO, |uv| self.tex_coords[uv[i] as usize]),
+            pos: view_positions[face.v[i]],
+            uv: face.uv.map(|uv| self.tex_coords[uv[i]]),
+            n: face.n.map(|n| view_normals[n[i]]),
         })
+    }
+
+    fn clip_single_past(
+        &self,
+        tri: [ViewVertex; 3],
+        past: usize,
+        near: f32,
+    ) -> Vec<[ViewVertex; 3]> {
+        let dst = &tri[past];
+        let prev = &tri[(past + 2) % 3];
+        let next = &tri[(past + 1) % 3];
+
+        // Find where each other vector intersects the near plane
+        let prev_scale = (-prev.pos.z - near) / ((-prev.pos.z) - (-dst.pos.z));
+        let next_scale = (-next.pos.z - near) / ((-next.pos.z) - (-dst.pos.z));
+
+        let p1 = prev.lerp(dst, prev_scale);
+        let p2 = next.lerp(dst, next_scale);
+
+        let t1 = [prev.clone(), p1, p2];
+        let t2 = [next.clone(), prev.clone(), p2];
+
+        vec![t1, t2]
+    }
+
+    fn clip_double_past(
+        &self,
+        tri: [ViewVertex; 3],
+        past: &Vec<usize>,
+        near: f32,
+    ) -> Vec<[ViewVertex; 3]> {
+        let front: Vec<usize> = [0 as usize, 1, 2]
+            .into_iter()
+            .filter(|i| past.into_iter().find(|j| **j == *i).is_none())
+            .collect();
+        let front = front[0];
+
+        let src = &tri[front];
+        let right = &tri[(front + 2) % 3];
+        let left = &tri[(front + 1) % 3];
+
+        let left_scale = (-src.pos.z - near) / ((-src.pos.z) - (-left.pos.z));
+        let right_scale = (-src.pos.z - near) / ((-src.pos.z) - (-right.pos.z));
+
+        vec![[
+            src.clone(),
+            src.lerp(left, left_scale),
+            src.lerp(right, right_scale),
+        ]]
     }
 
     /// Near-plane clipping. For now this only rejects triangles with any corner closer than
     /// `near`; a real clip returns 0, 1 or 2 triangles, hence the `Vec`.
     fn clip_near(&self, tri: [ViewVertex; 3], near: f32) -> Vec<[ViewVertex; 3]> {
         // View-space z is negative in front of the camera, so the depth is -z
-        if tri.iter().all(|v| -v.pos.z >= near) {
-            vec![tri]
-        } else {
-            Vec::new()
+        let vertices_past: Vec<usize> = tri
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| if -v.pos.z < near { Some(i) } else { None })
+            .collect();
+        match vertices_past.len() {
+            0 => vec![tri],
+            1 => self.clip_single_past(tri, vertices_past[0], near),
+            2 => self.clip_double_past(tri, &vertices_past, near),
+            _ => Vec::new(),
         }
+    }
+
+    fn all_some<T>([a, b, c]: [Option<T>; 3]) -> Option<[T; 3]> {
+        Some([a?, b?, c?])
     }
 
     /// Perspective divide + viewport. `None` if the triangle is degenerate or entirely
@@ -183,7 +263,9 @@ impl Mesh {
         Some(ScreenTri {
             barycentric,
             inv_depths,
-            uvs: tri.map(|v| v.uv),
+            pos: tri.map(|v| v.pos),
+            uvs: Mesh::all_some(tri.map(|v| v.uv)),
+            normals: Mesh::all_some(tri.map(|v| v.n)),
             x_range: RangeInclusive {
                 start: min_x as usize,
                 last: max_x as usize,
@@ -193,6 +275,17 @@ impl Mesh {
                 last: max_y as usize,
             },
         })
+    }
+
+    fn interpolate<T>(vals: [T; 3], weights: Vec3) -> T
+    where
+        T: Copy + Default + Mul<f32, Output = T> + AddAssign,
+    {
+        let mut out = T::default();
+        for i in 0..3 {
+            out += vals[i] * weights[i];
+        }
+        out
     }
 
     /// Rasterization + output merge: find covered pixels, depth-test them, interpolate the
@@ -225,13 +318,25 @@ impl Mesh {
                 }
 
                 // Perspective-correct: interpolate uv/z linearly, then multiply back by z
-                let mut uv = Vec2::ZERO;
+                let mut scaling = Vec3::ZERO;
                 for i in 0..3 {
-                    uv += tri.uvs[i] * (tri.inv_depths[i] * weights[i]);
+                    scaling[i] = tri.inv_depths[i] * weights[i] * depth;
                 }
-                uv *= depth;
 
-                let frag = Fragment { x, y, depth, uv };
+                let uv = tri.uvs.map(|uvs| Mesh::interpolate(uvs, scaling));
+                let n = tri
+                    .normals
+                    .map(|ns| Mesh::interpolate(ns, scaling).normalize());
+                let pos = Mesh::interpolate(tri.pos, scaling);
+
+                let frag = Fragment {
+                    x,
+                    y,
+                    pos,
+                    uv,
+                    n,
+                    depth,
+                };
                 canvas.set_pixel_value(x, y, shade(&frag));
                 depth_buffer[idx] = depth;
             }
@@ -244,13 +349,16 @@ impl Mesh {
         camera_fov: f32,
         depth_buffer: &mut [f32],
         mv_mat: &Mat4,
+        mv_norm_mat: &Mat3,
         material: Option<&Material>,
+        frame: &FrameUniforms,
     ) {
         let view_positions = self.transform_vertices(mv_mat);
+        let view_normals = self.transform_normals(mv_norm_mat);
         let canvas_dims = canvas.get_dimensions();
 
         for face in &self.faces {
-            let tri = self.assemble(face, &view_positions);
+            let tri = self.assemble(face, &view_positions, &view_normals);
 
             if Face::backfacing(&tri.map(|v| v.pos)) {
                 continue;
@@ -263,7 +371,7 @@ impl Mesh {
 
                 // The fragment stage. Faces without a material or UVs keep their debug colour.
                 self.rasterize(&screen, depth_buffer, canvas, |frag| match material {
-                    Some(mat) if face.uv.is_some() => mat.shader().fragment(frag, mat),
+                    Some(mat) => mat.shader().fragment(frag, mat, frame),
                     _ => face.default_color,
                 });
             }

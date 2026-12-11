@@ -7,4 +7,5 @@ pub mod image;
 pub mod math;
 pub mod parsers;
 pub mod render;
+pub mod scene;
 pub mod widgets;

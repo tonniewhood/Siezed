@@ -31,6 +31,11 @@ macro_rules! vector {
                 self.dot(self).sqrt()
             }
 
+            pub fn normalize(self) -> Self {
+                let norm = self.norm();
+                Self { $($field: self.$field / norm),+ }
+            }
+
             pub fn any(self, f: impl Fn(f32) -> bool) -> bool {
                 false $(|| f(self.$field))+
             }
@@ -125,6 +130,10 @@ impl Vec2 {
     pub fn cross(self, v: Self) -> f32 {
         self.x * v.y - self.y * v.x
     }
+
+    pub fn extend(self, z: f32) -> Vec3 {
+        Vec3::new(self.x, self.y, z)
+    }
 }
 
 impl Vec3 {
@@ -155,7 +164,7 @@ impl Vec3 {
         (u, v)
     }
 
-    pub fn truncate(&self) -> Vec2 {
+    pub fn xy(&self) -> Vec2 {
         Vec2::new(self.x, self.y)
     }
 

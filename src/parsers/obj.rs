@@ -5,7 +5,6 @@ use std::ops::{IndexMut, RangeInclusive};
 use std::path::Path;
 
 use crate::math::{Vec3, Vec4};
-use crate::parsers::obj::ObjError::IoError;
 
 #[derive(thiserror::Error, Debug)]
 pub enum ObjError {
@@ -186,7 +185,7 @@ pub fn parse_obj(obj_filename: &str) -> Result<ObjContents, ObjError> {
     let lines = obj_reader.lines();
 
     for line_result in lines {
-        let line = line_result.map_err(IoError)?;
+        let line = line_result.map_err(ObjError::IoError)?;
         let line = line.trim_start();
 
         match line.split_whitespace().next() {

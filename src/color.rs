@@ -8,6 +8,14 @@ pub fn to_grayscale(value: u32) -> u32 {
     (a as u32) << 24 | (gray as u32) << 16 | (gray as u32) << 8 | (gray as u32)
 }
 
+pub fn apply_brightness(color: u32, brightness: f32) -> u32 {
+    let r = (((0xFF0000 & color) >> 16) as f32 * brightness).min(255.0);
+    let g = (((0x00FF00 & color) >> 8) as f32 * brightness).min(255.0);
+    let b = ((0x0000FF & color) as f32 * brightness).min(255.0);
+
+    (r as u32) << 16 | (g as u32) << 8 | b as u32
+}
+
 pub fn to_display_color(is_grayscale: bool, is_inverted: bool, pixel: u32) -> u32 {
     let mut ret_pixel = pixel;
 

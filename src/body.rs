@@ -10,6 +10,14 @@ pub struct Body {
 }
 
 impl Body {
+    pub fn new(pose: Pose, model: ModelHandle, scale: f32) -> Self {
+        Self {
+            pose: pose,
+            model: model,
+            scale: scale,
+        }
+    }
+
     pub fn set_scale(&mut self, scale: f32) {
         self.scale = scale;
     }

@@ -1,0 +1,95 @@
+{
+    "name": "Test",
+    "models": [
+        {
+            "name": "Bear 1",
+            "filepath": "assets/models/bear/Bear.obj",
+            "pose": {
+                "pos": [
+                    30.0,
+                    -30.0,
+                    0.0
+                ],
+                "dir": [
+                    0.0,
+                    -90.0,
+                    0.0
+                ],
+                "dir_type": "euler_deg"
+            },
+            "scale_factor": 1
+        },
+        {
+            "name": "Panda 1",
+            "filepath": "assets/models/panda/Panda.obj",
+            "pose": {
+                "pos": [
+                    -30.0,
+                    -30.0,
+                    0.0
+                ],
+                "dir": [
+                    0.0,
+                    90.0,
+                    0.0
+                ],
+                "dir_type": "euler_deg"
+            },
+            "scale_factor": 5
+        },
+        {
+            "name": "Floor",
+            "filepath": "assets/models/plane/plane.obj",
+            "pose": {
+                "pos": [
+                    0.0,
+                    20.0,
+                    0.0
+                ],
+                "dir": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "dir_type": "euler_deg"
+            },
+            "scale_factor": 100
+        }
+    ],
+    "camera": {
+        "fov": 60.0,
+        "pose": {
+            "pos": [
+                0.0,
+                0.0,
+                50.0
+            ],
+            "dir": [
+                0.0,
+                60.0,
+                0.0
+            ],
+            "dir_type": "euler_deg"
+        }
+    },
+    "lights": [
+        {
+            "type": "directional",
+            "dir": [
+                0.0,
+                1.0,
+                0.0
+            ],
+            "intensity": 0.25
+        }
+    ],
+    "ambient_light": 0.3,
+    "skybox": {
+        "pos_x": "assets/images/skyboxes/cloudy/pos_x.png",
+        "neg_x": "assets/images/skyboxes/cloudy/neg_x.png",
+        "pos_y": "assets/images/skyboxes/cloudy/pos_y.png",
+        "neg_y": "assets/images/skyboxes/cloudy/neg_y.png",
+        "pos_z": "assets/images/skyboxes/cloudy/pos_z.png",
+        "neg_z": "assets/images/skyboxes/cloudy/neg_z.png"
+    }
+}

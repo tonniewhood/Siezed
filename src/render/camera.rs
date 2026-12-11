@@ -40,6 +40,11 @@ impl Camera {
         self.fov = fov.clamp(5.0, 175.0);
     }
 
+    pub fn update(&mut self, pose: Pose, fov: f32) {
+        self.fov = fov;
+        self.pose = pose;
+    }
+
     pub fn fov(&self) -> f32 {
         self.fov
     }

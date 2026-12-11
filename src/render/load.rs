@@ -11,9 +11,9 @@ use crate::geometry::{TriangulationError, triangulate};
 use crate::math::{Vec2, Vec3, Vec4};
 
 use super::material::Material;
-use super::mesh::{Face, Mesh, Vertex};
+use super::mesh::{Face, Mesh};
 use super::model::Model;
-use super::shader::UNLIT;
+use super::shader::LIT;
 use super::texture::Texture;
 
 #[derive(thiserror::Error, Debug)]
@@ -34,11 +34,20 @@ pub struct ObjMeshData {
     pub geometric_vertices: Vec<Vec4>,
     pub texture_coords: Vec<Vec3>,
     pub normals: Vec<Vec3>,
-    pub faces: Vec<Vec<[i32; 3]>>, // In the form of v/vt/vn. -1 indicates not there
+    pub faces: Vec<Vec<[Option<usize>; 3]>>, // In the form of v/vt/vn. None indicates not there
     pub material_id: Option<usize>,
 }
 
 impl Mesh {
+    fn face_from_corners(corners: [[Option<usize>; 3]; 3]) -> Option<Face> {
+        let [[v0, t0, n0], [v1, t1, n1], [v2, t2, n2]] = corners;
+
+        let uv = (|| Some([t0?, t1?, t2?]))();
+        let n = (|| Some([n0?, n1?, n2?]))();
+
+        Some(Face::new([v0?, v1?, v2?], uv, n))
+    }
+
     pub fn from_obj_data(obj_data: ObjMeshData) -> Result<Self, ModelError> {
         let mut mesh = Mesh::default();
 
@@ -46,49 +55,29 @@ impl Mesh {
             mesh.name = name;
         }
 
-        mesh.vertices.reserve(obj_data.geometric_vertices.len());
-        obj_data.geometric_vertices.iter().for_each(|gv| {
-            let mut v = Vertex::default();
-            v.pos = Vec3::new(gv.x, gv.y, gv.z);
-            mesh.vertices.push(v);
-        });
+        mesh.vertices = obj_data
+            .geometric_vertices
+            .iter()
+            .map(|v| v.xyz())
+            .collect();
+
+        mesh.tex_coords = obj_data.texture_coords.iter().map(|vt| vt.xy()).collect();
+
+        mesh.normals = obj_data.normals.iter().map(|vn| vn.clone()).collect();
 
         mesh.faces.reserve(obj_data.faces.len());
         for face in obj_data.faces.iter() {
+            let tri = |indices: [usize; 3]| Mesh::face_from_corners(indices.map(|k| face[k]));
             if face.len() == 3 {
-                let v = [face[0][0] as u32, face[1][0] as u32, face[2][0] as u32];
-                let vt = [face[0][1], face[1][1], face[2][1]];
-                let vt_opt = if vt.iter().any(|val| *val < 0) {
-                    None
-                } else {
-                    Some([vt[0] as u32, vt[1] as u32, vt[2] as u32])
-                };
-                mesh.faces.push(Face::new(v, vt_opt));
+                mesh.faces.extend(tri([0, 1, 2]));
             } else {
-                let polygon: Vec<Vec3> = face
-                    .iter()
-                    .map(|x| mesh.vertices[x[0] as usize].pos)
-                    .collect();
-                let new_faces = triangulate(&polygon)?;
-                mesh.faces.extend(new_faces.iter().map(|f| {
-                    let corner = |k: usize| face[f[k] as usize];
-                    let v = [
-                        corner(0)[0] as u32,
-                        corner(1)[0] as u32,
-                        corner(2)[0] as u32,
-                    ];
-                    let vt = [corner(0)[1], corner(1)[1], corner(2)[1]];
-                    let vt = vt.iter().all(|&t| t >= 0).then(|| vt.map(|t| t as u32));
-                    Face::new(v, vt)
-                }));
+                let polygon: Vec<Vec3> =
+                    face.iter().map(|x| mesh.vertices[x[0].unwrap()]).collect();
+                for f in triangulate(&polygon)? {
+                    mesh.faces.extend(tri(f.map(|k| k as usize)));
+                }
             }
         }
-
-        mesh.tex_coords = obj_data
-            .texture_coords
-            .iter()
-            .map(|v| Vec2::new(v.x, v.y))
-            .collect();
 
         mesh.material = obj_data.material_id;
         Ok(mesh)
@@ -106,17 +95,17 @@ impl Model {
             obj_data.geometric_vertices = m
                 .positions
                 .chunks_exact(3)
-                .map(|p| Vec4::new(p[0], p[1], p[2], 1.0))
+                .map(|p| Vec3::from_array(p).extend(1.0))
                 .collect();
             obj_data.texture_coords = m
                 .texcoords
                 .chunks_exact(2)
-                .map(|t| Vec3::new(t[0], t[1], 0.0))
+                .map(|t| Vec2::from_array(t).extend(0.0))
                 .collect();
             obj_data.normals = m
                 .normals
                 .chunks_exact(3)
-                .map(|n| Vec3::new(n[0], n[1], n[2]))
+                .map(|n| Vec3::from_array(n))
                 .collect();
 
             // Empty face_arities means "all triangles"
@@ -130,9 +119,9 @@ impl Model {
             for arity in arities {
                 let face = (start..start + arity)
                     .map(|i| {
-                        let v = m.indices[i] as i32;
-                        let vt = m.texcoord_indices.get(i).map_or(-1, |&t| t as i32);
-                        let vn = m.normal_indices.get(i).map_or(-1, |&n| n as i32);
+                        let v = Some(m.indices[i] as usize);
+                        let vt = m.texcoord_indices.get(i).map(|&t| t as usize);
+                        let vn = m.normal_indices.get(i).map(|&n| n as usize);
                         [v, vt, vn]
                     })
                     .collect();
@@ -171,7 +160,7 @@ impl Model {
             model.materials.push(Material::new(
                 texture,
                 m.diffuse.map_or(0xFFFFFF, Texture::kd_to_u32),
-                &UNLIT,
+                &LIT,
             ));
         }
 

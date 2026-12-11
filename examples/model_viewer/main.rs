@@ -5,6 +5,7 @@ use std::time;
 use clap::Parser;
 
 use seized::body::Body;
+use seized::render::lights::Light;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::error::EventLoopError;
@@ -17,7 +18,7 @@ use seized::canvas::{BlendMode, Canvas};
 use seized::fill;
 use seized::math::transform::Pose;
 use seized::math::{Quat, Vec3};
-use seized::render::{Camera, ModelError, Renderer};
+use seized::render::{Camera, ModelError, Renderer, Skybox};
 
 mod args;
 
@@ -81,6 +82,23 @@ impl SimpleApp {
         }
 
         self.body.set_scale(scale_factor);
+        self.renderer.add_light(Light::Directional {
+            dir_to_light: Vec3::new(1.0, 1.0, 0.0),
+            intensity: 0.6,
+        });
+        self.renderer.set_ambient_light(0.25);
+
+        match Skybox::from_files([
+            "assets/images/skyboxes/test/pos_x.png",
+            "assets/images/skyboxes/test/neg_x.png",
+            "assets/images/skyboxes/test/pos_y.png",
+            "assets/images/skyboxes/test/neg_y.png",
+            "assets/images/skyboxes/test/pos_z.png",
+            "assets/images/skyboxes/test/neg_z.png",
+        ]) {
+            Err(e) => eprintln!("Failed to load skybox: {}", e),
+            Ok(skybox) => self.renderer.add_skybox(skybox),
+        };
 
         Ok(())
     }
